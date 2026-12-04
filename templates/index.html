@@ -113,7 +113,10 @@
             <li>接入两步结束时，若目标 AP 在该时刻的可用时段内则接通，否则本次接入失败、保持断开。</li>
             <li>已连接的 AP 在该秒可用时，每秒最多发一笔；只发队列中最早（按扫码时刻）且 <code>期限 ≥ 当前秒</code> 的记录；逾期记录不补发，计入逾期清单。</li>
             <li>优化器用记忆化动态规划枚举所有换点时刻与目标 AP，最大化按时送达笔数；并列时优先少换点、少占用、早送达。</li>
+            <li>点击「生成最优初排」时，服务端会先保存<b>当时的输入与接入序列</b>，再发放一个<b>固定长度计划编号</b>（自生成起单独有效 <b>15 分钟</b>；两个 Gunicorn worker 都能取用，服务重启后在有效期内仍有效）。</li>
+            <li>冷库网络慢时，点选关联失败只上传<b>计划编号 + 所点关联号</b>；每个页面（每份初排）按各自编号保存的初排续算，即使两页都点了 J1 也互不影响。</li>
             <li>在初排时间线上点选一次「关联」：该关联在其开始秒失败，枪断开；系统保留失败前已送达记录与时刻，从该秒重新优化余下记录。</li>
+            <li>若计划编号已失效（超过 15 分钟或服务端无记录），页面会提示「重新生成初排」，且<b>保留当前页上已有的时间线</b>；若初排结果保存失败，会说明具体原因，同样不清空已有时间线。</li>
           </ul>
         </details>
       </form>
@@ -124,6 +127,7 @@
       <div class="result-head">
         <h2 id="resultTitle" class="panel-title"><span class="step-no">2</span> 最优安排 · 时间线 · 逾期记录</h2>
         <div class="result-head-actions">
+          <span id="planMeta" class="plan-meta" hidden></span>
           <span id="modeBadge" class="mode-badge mode-initial">初排计算中…</span>
           <button type="button" id="resetBtn" class="btn btn-ghost btn-sm" hidden>↺ 重新生成初排</button>
         </div>
@@ -213,7 +217,7 @@
   </main>
 
   <footer class="footer">
-    <span>Flask 演练页 · 纯 Python 离散秒级调度引擎（simengine.py）· 接口 <code>POST /api/plan</code> / <code>POST /api/reschedule</code></span>
+    <span>Flask 演练页 · 纯 Python 离散秒级调度引擎（simengine.py）· 计划编号文件存储（plan_store.py，15 分钟有效）· 接口 <code>POST /api/plan</code> / <code>POST /api/reschedule</code>（新版仅传 <code>plan_id</code>+<code>assoc_id</code>，兼容旧版完整请求）</span>
   </footer>
 
   <script id="default-config" type="application/json">{{ default_config | tojson }}</script>

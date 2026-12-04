@@ -7,3 +7,5 @@ node_modules/
 npm-debug.log*
 .DS_Store
 *.log
+# 计划编号文件存储（运行期数据，不入库；容器中由命名卷持久化）
+data/

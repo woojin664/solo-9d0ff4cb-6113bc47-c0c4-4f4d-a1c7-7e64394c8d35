@@ -8,10 +8,12 @@ const DEFAULT_CONFIG = JSON.parse(document.getElementById('default-config').text
 
 const $ = (id) => document.getElementById(id);
 
-let lastConfig = null;   // 最近一次提交给 /api 的配置
-let lastResp = null;      // 最近一次 /api/plan 或 /api/reschedule 响应
+let lastConfig = null;   // 最近一次提交给 /api/plan 的配置（旧版兼容/本地重渲染用）
+let lastResp = null;      // 最近一次 /api/plan 或 /api/reschedule 响应（用于失败时保留时间线）
 let viewMode = 'initial'; // 'initial' | 'rescheduled'
 let busy = false;
+let currentPlanId = null;  // 初排成功后服务端发放的固定长度计划编号（慢网续排只传它）
+let planExpired = false;   // 当前编号已被服务端判定失效（过期/不存在）
 
 /* ------------------------------------------------------------------ */
 /* 工具                                                                */
@@ -35,14 +37,27 @@ function apNameMap(resp) {
 
 function showError(message) {
   const box = $('errorBox');
-  box.textContent = message;
+  box.innerHTML = `<span class="error-text">${escapeHtml(message)}</span>`;
   box.hidden = false;
   box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
+/** 编号失效（过期/不存在）专用提示：说明原因并给出“重新初排”按钮；不清空时间线。 */
+function showPlanInvalid(message) {
+  const box = $('errorBox');
+  box.innerHTML = `
+    <div class="error-title">计划编号已失效</div>
+    <div class="error-text">${escapeHtml(message)}</div>
+    <button type="button" id="errorReplanBtn" class="btn btn-primary btn-sm error-replan-btn">↺ 重新生成初排</button>`;
+  box.hidden = false;
+  $('errorReplanBtn')?.addEventListener('click', () => { runPlan(); });
+  box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
 function hideError() {
-  $('errorBox').hidden = true;
-  $('errorBox').textContent = '';
+  const box = $('errorBox');
+  box.hidden = true;
+  box.textContent = '';
 }
 
 function setBusy(on, label) {
@@ -62,7 +77,11 @@ async function postJSON(url, payload) {
   let data = null;
   try { data = await res.json(); } catch (_) { /* 非 JSON 响应 */ }
   if (!res.ok || !data || data.ok === false) {
-    throw new Error(data?.error || `请求失败（HTTP ${res.status}），请确认 Flask 服务已启动`);
+    const err = new Error(data?.error || `请求失败（HTTP ${res.status}），请确认 Flask 服务已启动`);
+    err.status = res.status;
+    err.code = data?.code || null;
+    err.data = data || null;
+    throw err;
   }
   return data;
 }
@@ -452,6 +471,37 @@ function renderAll(resp) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 计划编号徽标（慢网薄请求的凭据，15 分钟有效）                        */
+/* ------------------------------------------------------------------ */
+
+function formatClock(epochSeconds) {
+  try {
+    return new Date(Number(epochSeconds) * 1000).toLocaleTimeString('zh-CN', {
+      hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false,
+    });
+  } catch (_) {
+    return '';
+  }
+}
+
+function renderPlanMeta(resp) {
+  const meta = $('planMeta');
+  if (!meta) return;
+  const pid = resp.plan_id || currentPlanId;
+  if (!pid) {
+    meta.hidden = true;
+    meta.innerHTML = '';
+    return;
+  }
+  const ttlMin = Math.round((resp.ttl_seconds || 900) / 60);
+  const until = resp.expires_at ? `，至 ${formatClock(resp.expires_at)}` : '';
+  meta.hidden = false;
+  meta.title = `计划编号 ${pid}：初排输入与接入序列已保存在服务端；自生成起 ${ttlMin} 分钟内两个服务进程均可取用，重启后仍有效`;
+  meta.innerHTML = `计划编号 <code class="plan-id-code">${escapeHtml(pid)}</code>` +
+    `<span class="plan-ttl">${ttlMin} 分钟内有效${escapeHtml(until)}</span>`;
+}
+
+/* ------------------------------------------------------------------ */
 /* 动作：初排 / 失败续排                                               */
 /* ------------------------------------------------------------------ */
 
@@ -463,37 +513,68 @@ async function runPlan() {
     return;
   }
   hideError();
-  setBusy(true, '正在求解最优初排…');
+  setBusy(true, '正在求解并保存初排…');
   try {
+    // 初排：服务端先保存输入与接入序列，再返回固定长度计划编号与完整结果。
     const data = await postJSON('/api/plan', collected.config);
     lastConfig = collected.config;
     lastResp = data;
+    currentPlanId = data.plan_id || null;
+    planExpired = false;
     renderAll(data);
+    renderPlanMeta(data);
   } catch (err) {
+    // 保存初排失败 / 计算失败：说明原因；不清空、不覆盖页上已有的时间线。
     showError(err.message);
+    if (lastResp) {
+      renderAll(lastResp);
+      renderPlanMeta(lastResp);
+    } else {
+      const hint = $('timelineHint');
+      if (hint) hint.textContent = '初排未成功，时间线未生成；请按左侧错误原因修正后重新生成初排';
+    }
   } finally {
     setBusy(false);
   }
 }
 
+function isPlanInvalidError(err) {
+  return err?.code === 'plan_expired' || err?.code === 'plan_not_found' ||
+    err?.status === 404 || err?.status === 410 ||
+    /已失效|已过期|不存在或已失效|重新(生成)?初排/.test(err?.message || '');
+}
+
 async function simulateFailure(assocId) {
-  if (busy || viewMode !== 'initial' || !lastResp || !lastConfig) return;
+  if (busy || viewMode !== 'initial' || !lastResp) return;
   if (!assocId) return;
+  if (planExpired || !currentPlanId) {
+    showPlanInvalid('当前初排的计划编号已失效或尚未取得，请重新生成初排后再点选关联。');
+    return;
+  }
   hideError();
-  setBusy(true, '正在注入失败并重排…');
-  $('timelineHint').textContent = `已点选 ${assocId} 关联：模拟失败、断开并重排中…`;
+  setBusy(true, '正在上传计划编号并续排…');
+  $('timelineHint').textContent = `已点选 ${assocId}：仅上传计划编号 ${currentPlanId.slice(0, 6)}… 与关联号，服务端按本页初排续算中…`;
   try {
+    // 慢网薄请求：请求体只有固定长度计划编号 + 所点关联号（不再上传 config/joins）。
     const data = await postJSON('/api/reschedule', {
-      config: lastConfig,
-      joins: lastResp.joins,
+      plan_id: currentPlanId,
       assoc_id: assocId,
     });
     lastResp = data;
     renderAll(data);
+    renderPlanMeta(data);
     $('failureBanner').scrollIntoView({ behavior: 'smooth', block: 'center' });
   } catch (err) {
-    showError(err.message);
-    renderTimeline(lastResp); // 恢复提示
+    if (isPlanInvalidError(err)) {
+      // 编号失效：提示重新初排；保留页上已有的初排时间线（含可点关联行）。
+      planExpired = true;
+      showPlanInvalid(err.message);
+      renderTimeline(lastResp);
+    } else {
+      // 其余错误（网络/关联号问题等）：说明原因并恢复原时间线提示，时间线不动。
+      showError(err.message);
+      renderTimeline(lastResp);
+    }
   } finally {
     setBusy(false);
   }

@@ -5,9 +5,16 @@ Flask 演练页把「按秒接入 / 发单 / 逾期」过程离散化，自动�
 的换点安排，列出逐秒时间线与逾期记录；并支持在时间线上**点选一次关联模拟失败**，
 系统从失败时刻断开重排，保留已送达记录与送达时刻。
 
-- 后端：Flask + 纯 Python 调度引擎（记忆化动态规划，无外部服务依赖）
+针对冷库网速慢的现场：初排成功时服务端先保存**当时的输入与接入序列**，再发放一个
+**固定长度计划编号**（自生成起单独有效 15 分钟）；点选关联失败时，浏览器续排请求
+**只上传计划编号和所点的关联号**，不再上传完整配置。编号存放在服务端文件存储中，
+两个 Gunicorn worker 都能取用，服务重启后在有效期内仍有效；两个浏览器页面即使都点
+`J1`，也各自按自己编号下的初排续算。编号失效时页面提示重新初排并保留已有时间线；
+`/api/reschedule` 同时兼容旧版完整请求。
+
+- 后端：Flask + 纯 Python 调度引擎（记忆化动态规划，无外部服务依赖）+ 标准库文件计划存储
 - 前端：原生 HTML/CSS/JS（无构建步骤、无 CDN 依赖，离线可用）
-- 部署：Docker Compose 一键启动
+- 部署：Docker Compose 一键启动（计划数据走命名卷持久化）
 
 ## 快速开始（Docker Compose，推荐）
 
@@ -15,10 +22,15 @@ Flask 演练页把「按秒接入 / 发单 / 逾期」过程离散化，自动�
 docker compose up --build
 ```
 
-启动后浏览器打开 <http://localhost:5000> 。容器内由 gunicorn 提供服务，
-`docker compose logs -f` 可看日志，`docker compose down` 停止。
+启动后浏览器打开 <http://localhost:5000> 。容器内由 gunicorn（2 worker）提供服务，
+`docker compose logs -f` 可看日志，`docker compose down` 停止（加 `-v` 会一并删除
+计划编号卷）。
 
 > 端口映射为 `5000:5000`，如被占用可修改 `docker-compose.yml` 的 `ports`。
+> 计划编号保存在命名卷 `coldstore-wifi-drill-plans`（挂到 `/app/data`），
+> 因此 `docker compose restart` / 重新 `up --build` 后，15 分钟有效期内的编号仍可续排。
+> 可用环境变量调整：`COLDSTORE_PLANS_DIR`（存储目录，默认 `/app/data/plans`）、
+> `COLDSTORE_PLAN_TTL_SECONDS`（编号有效期秒，默认 `900`）。
 
 ## 本地直接运行（不用 Docker）
 
@@ -44,13 +56,25 @@ gunicorn --bind 0.0.0.0:5000 --workers 2 app:app
    - 每笔扫码记录的**扫码时刻**与**送达期限**（0–60 整数秒），可增删行；
    - 「恢复示例」会载入内置的冷库门场景并立即重新计算。
 2. **生成最优初排**：点击「生成最优初排」（页面打开时已自动执行一次）。
-   右侧给出：按时/逾期/总数/接入次数/占用秒数统计、60 秒甘特总览、
-   0–60s 逐秒时间线、逾期记录表、送达明细表。
-3. **模拟关联失败**：在初排时间线中点击任意橙色「关联」行（或甘特图中的
-   橙色关联块）。该关联在其**开始秒**被注入失败，扫码枪断开；页面显示失败横幅、
-   红色失败标记，并给出从该秒重排后的完整时间线、统计与逾期清单；
-   失败前已送达的记录及其送达时刻原样保留。
-4. 点击「↺ 重新生成初排」可回到未注入失败的最优初排，再次演练。
+   服务端先保存本次输入与初排接入序列，再返回完整结果与一个 16 位固定长度
+   **计划编号**（结果区徽标可见，标注 15 分钟有效与到期时刻）。右侧给出：
+   按时/逾期/总数/接入次数/占用秒数统计、60 秒甘特总览、0–60s 逐秒时间线、
+   逾期记录表、送达明细表。
+3. **模拟关联失败（慢网薄请求）**：在初排时间线中点击任意橙色「关联」行（或
+   甘特图中的橙色关联块）。浏览器只向 `/api/reschedule` 上传
+   `{"plan_id": "<计划编号>", "assoc_id": "J1"}` 两个字段；服务端凭编号取回
+   该页初排保存的输入与接入序列，在该关联**开始秒**注入失败、扫码枪断开，
+   从该秒重排，保留失败前已送达记录及其送达时刻；页面显示失败横幅、红色失败
+   标记与新时间线、统计与逾期清单。
+   - **双页独立**：两个浏览器标签/窗口各打开本页会各自初排、各得各的编号；
+     即使两页都点 `J1`，也分别按各自编号下的初排续算，互不串号。
+   - **15 分钟有效期**：每个编号从生成起单独有效 15 分钟；文件存储在服务端
+     共享目录，两个 Gunicorn worker 都能取用，服务重启后有效期内仍可用。
+     编号过期/不存在时，页面错误框提示「计划编号已失效，请重新生成初排」并
+     提供一键「重新生成初排」，**当前页已有的时间线保持不动**。
+   - **保存失败**：若初排结果无法写入计划存储（目录不可写/磁盘问题），接口
+     返回 500 与中文原因，页面错误框说明原因，同样不清空已有时间线。
+4. 点击「↺ 重新生成初排」可回到未注入失败的最优初排（会申请新的计划编号），再次演练。
 
 ### 内置示例的预期结果
 
@@ -107,11 +131,34 @@ AP 时段调重叠，初排可能全部按时；调紧则会出现更多逾期�
 }
 ```
 
-响应包含：`joins`（最优接入序列）、`rows`（61 行逐秒时间线）、
-`delivered`、`overdue`、`associations`（可点选关联清单）、`stats`、`search`
-（DP 状态数与最优目标值）以及归一化后的 `config`。
+响应包含：`plan_id`（16 位十六进制固定长度计划编号，等价键 `plan_no`/
+`plan_code`/`planId`）、`ttl_seconds`（900）、`created_at`/`expires_at`（epoch 秒）、
+`joins`（最优接入序列）、`rows`（61 行逐秒时间线）、`delivered`、`overdue`、
+`associations`（可点选关联清单）、`stats`、`search`（DP 状态数与最优目标值）以及
+归一化后的 `config`。服务端在返回编号前已把**原始请求配置与 `joins`** 原子写入
+计划存储；保存失败返回 500 `code=plan_save_failed` 与中文原因，且不发放编号。
+`POST /api/plans` 是同一处理的别名路由。
 
 ### `POST /api/reschedule`
+
+支持两种请求体，新版页面使用第一种（慢网薄请求）：
+
+```json
+{ "plan_id": "a11f8e5cd4d28801", "assoc_id": "J1" }
+```
+
+服务端凭 `plan_id` 从共享文件存储取回该次初排保存的配置与接入序列（编号自生成
+起 15 分钟内有效，两个 worker/重启后均可取用），定位 `assoc_id` 对应关联块的
+开始秒 `f`（失败时刻），保留所有 `delivered_at < f` 的记录，再从 `f`、断线状态
+用 DP 重排余下记录，返回合并后的 `rows/delivered/overdue/joins/stats` 与
+`failure`、`preserved`、`plan_id`。请求一旦成功取回计划，后续计算只使用内存中的
+记录，即使跨过 TTL 也会算完。
+
+编号过期返回 HTTP 400 `{"ok":false,"code":"plan_expired","error":"…已失效…请…重新初排"}`；
+编号不存在/格式非法返回 400 `code=plan_not_found`；缺少 `assoc_id` 返回
+`code=assoc_missing`；关联号在该计划中不存在返回 400（沿用引擎校验）。
+
+旧版完整请求（继续兼容，无状态，可对任意当前 `joins` 调用）：
 
 ```json
 {
@@ -123,42 +170,76 @@ AP 时段调重叠，初排可能全部按时；调紧则会出现更多逾期�
 
 服务端先对 `joins` 做确定性仿真，定位 `assoc_id` 对应关联块的开始秒 `f`
 （失败时刻），保留所有 `delivered_at < f` 的记录，再从 `f`、断线状态用 DP
-重排余下记录，返回合并后的 `rows/delivered/overdue/joins/stats` 与
-`failure`、`preserved`。该接口无状态，可对任意当前 `joins` 调用。
+重排余下记录，返回合并结果。请求中若同时带 `plan_id` 则优先走编号模式。
+
+### 计划存储与清理
+
+- 目录默认 `<项目根>/data/plans`（本地 `python app.py`）或容器内
+  `/app/data/plans`（Compose 命名卷 `coldstore-wifi-drill-plans`）；
+  可用 `COLDSTORE_PLANS_DIR` / `PLAN_STORE_DIR` 覆盖。
+- 每个编号一个 `<16hex>.json`，临时文件 + `os.replace` 原子写入；
+  TTL 可用 `COLDSTORE_PLAN_TTL_SECONDS` / `PLAN_TTL_SECONDS` 调整（默认 900）。
+- 每次初排保存、每次取回过期编号、应用启动时都会清理过期计划文件；
+  清理只删除确已过期（或损坏）的记录，未过期编号在 15 分钟内绝不删除；
+  释放的目录空间供后续初排写入新编号复用。
+- `GET /api/health` 返回 `plan_store: {dir, ttl_seconds, active_plans}`；
+  所有 `/api/` 响应带 `X-Server-Pid` 头，便于核对多 worker 取用。
 
 ## 测试与自测
 
 ```bash
-# 单元/API 测试（24 项，含 250 组 DP↔暴力对拍）
-pip install pytest
+# 单元/API 测试（47 项：引擎语义/最优性/API 契约 + 计划存储与编号薄请求）
+pip install pytest flask gunicorn
 python -m pytest tests/ -q
 
-# 网页全链路自测（进程内 test client，34 项断言）
+# 网页全链路自测（进程内 test client，43 项断言，含编号薄请求/双页/失效契约）
 python scripts/selftest_web.py --inproc
 
-# 对正在运行的服务做 HTTP 黑盒自测（34 项断言）
+# 对正在运行的服务做 HTTP 黑盒自测（43 项）
 python app.py &
 python scripts/selftest_web.py --base http://127.0.0.1:5000
 
-# 真实 DOM 点击自测（需要 jsdom；24 项断言，会点击时间线关联按钮）
+# 计划编号生命周期黑盒（11 项；加 --expiry-check 对短 TTL 服务验真实过期）
+python scripts/selftest_plan_flow.py --base http://127.0.0.1:5000
+COLDSTORE_PLAN_TTL_SECONDS=2 COLDSTORE_PLANS_DIR=/tmp/plan-ttl-data \
+  gunicorn -b 127.0.0.1:5003 -w 1 app:app &
+python scripts/selftest_plan_flow.py --base http://127.0.0.1:5003 --expiry-check
+
+# 真实 DOM 点击自测（需要 jsdom；41 项断言，会点击时间线 J1、校验薄请求体、
+# 双页隔离，并在传入 --expiry-base 的短 TTL 服务上验证过期提示与时间线保留）
 npm install jsdom            # 或把 jsdom 装到 /tmp/jsdomtest（脚本有回退路径）
-node scripts/web_click_selftest.mjs --base http://127.0.0.1:5000
+node scripts/web_click_selftest.mjs --base http://127.0.0.1:5000 \
+  --expiry-base http://127.0.0.1:5003
+```
+
+多 worker 共享与重启持久的手工核对：
+
+```bash
+# 两个 worker：同一个 plan_id 的续排会被不同 worker（看 X-Server-Pid）成功处理
+COLDSTORE_PLANS_DIR=/tmp/plan-worker-data \
+  gunicorn --bind 127.0.0.1:5001 --workers 2 app:app
+# 建计划后连发多次 /api/reschedule {"plan_id":...,"assoc_id":"J1"}，
+# 响应头 X-Server-Pid 应出现两个不同 PID，且全部 200 / on_time=8。
+
+# 重启：在某目录建计划 → 杀掉 gunicorn → 同环境重启 → 用旧 plan_id 续排仍 200
 ```
 
 ## 目录结构
 
 ```
 .
-├── app.py                     # Flask 路由与应用工厂
+├── app.py                     # Flask 路由与应用工厂（/api/plan、/api/reschedule 双模式）
 ├── simengine.py               # 配置校验、DP 优化、逐秒仿真、失败续排
-├── templates/index.html       # 演练页（Jinja + 注入示例配置）
-├── static/css/styles.css      # 样式（响应式）
-├── static/js/app.js           # 表单、渲染、点击失败续排交互
-├── tests/                     # pytest：引擎语义/最优性/API 契约
-├── scripts/selftest_web.py    # HTTP/进程内网页自测
-├── scripts/web_click_selftest.mjs  # jsdom 真实点击自测
+├── plan_store.py              # 固定长度计划编号的文件存储（TTL/原子写/清理/跨 worker 共享）
+├── templates/index.html       # 演练页（Jinja + 注入示例配置 + 编号徽标）
+├── static/css/styles.css       # 样式（响应式）
+├── static/js/app.js           # 表单、渲染、薄请求续排、过期提示与时间线保留
+├── tests/                     # pytest：引擎/API 契约/计划存储/编号流程
+├── scripts/selftest_web.py    # HTTP/进程内网页自测（43 项）
+├── scripts/selftest_plan_flow.py  # 计划编号生命周期黑盒（含真实过期）
+├── scripts/web_click_selftest.mjs  # jsdom 真实点击/双页/过期 DOM 自测（41 项）
 ├── requirements.txt
 ├── Dockerfile
-├── docker-compose.yml
+├── docker-compose.yml          # 2 worker + 计划数据命名卷 + TTL/目录环境变量
 └── .dockerignore
 ```

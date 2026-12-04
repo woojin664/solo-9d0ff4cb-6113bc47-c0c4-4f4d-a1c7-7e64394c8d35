@@ -28,6 +28,9 @@
 
 * { box-sizing: border-box; }
 
+/* 作者样式中的 display（如 .btn/.plan-meta 的 inline-flex）不能盖过 hidden 属性 */
+[hidden] { display: none !important; }
+
 html, body { margin: 0; padding: 0; }
 
 body {
@@ -261,7 +264,7 @@ table { border-collapse: collapse; width: 100%; }
 /* ---------------- 结果区 ---------------- */
 .result-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .result-head .panel-title { margin-bottom: 14px; }
-.result-head-actions { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+.result-head-actions { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; flex-wrap: wrap; }
 .mode-badge {
   font-size: 0.82rem; font-weight: 700;
   padding: 5px 12px; border-radius: 999px;
@@ -270,6 +273,36 @@ table { border-collapse: collapse; width: 100%; }
 }
 .mode-badge.mode-initial { background: var(--brand-soft); color: var(--brand-dark); border-color: #b7dde8; }
 .mode-badge.mode-rescheduled { background: var(--orange-soft); color: var(--orange-dark); border-color: #f3d2a3; }
+
+/* 计划编号徽标（慢网薄请求凭据） */
+.plan-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  color: var(--ink-2);
+  background: #f4f8fc;
+  border: 1px dashed #b9cde0;
+  border-radius: 999px;
+  padding: 4px 12px;
+  max-width: 100%;
+}
+.plan-meta .plan-id-code {
+  font-size: 0.82rem;
+  color: var(--brand-dark);
+  background: #e7f1f7;
+  border: 1px solid #c7dceb;
+  padding: 0 6px;
+  border-radius: 5px;
+  letter-spacing: 0.5px;
+}
+.plan-meta .plan-ttl { color: var(--ink-3); white-space: nowrap; }
+
+/* 错误框中的“重新初排”动作 */
+.error-box .error-title { font-weight: 800; margin-bottom: 2px; }
+.error-box .error-text { display: block; }
+.error-replan-btn { margin-top: 8px; flex: 0 0 auto; }
 
 .failure-banner {
   border-radius: 12px;

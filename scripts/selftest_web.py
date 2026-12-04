@@ -88,6 +88,9 @@ def run(browser) -> int:
     st, js = browser.get("/static/js/app.js")
     check("前端包含关联点击委托与续排调用",
           "data-assoc-id" in js and "/api/reschedule" in js and "simulateFailure" in js)
+    check("前端续排改为薄请求（只发 plan_id + assoc_id）",
+          "plan_id: currentPlanId" in js and "showPlanInvalid" in js
+          and "plan_expired" in js)
 
     # 2. 默认配置
     st, body = browser.get("/api/defaults")
@@ -130,14 +133,32 @@ def run(browser) -> int:
     check("时间线有 3 行 J1 关联段（t=14,15,16）",
           [r["t"] for r in assoc_rows] == [14, 15, 16], str([r["t"] for r in assoc_rows]))
 
-    # 4. 模拟在时间线上点选 J1 关联（浏览器点击 → POST /api/reschedule）
+    # 3b. 初排必须先落盘并发放固定长度计划编号（慢网薄请求的凭据）
+    pid = plan.get("plan_id")
+    check("POST /api/plan 返回固定长度 plan_id（16 位十六进制）",
+          isinstance(pid, str) and len(pid) == 16
+          and all(c in "0123456789abcdef" for c in pid),
+          f"plan_id={pid!r}")
+    check("plan_id 等价键与 15 分钟 TTL 元信息齐全",
+          plan.get("plan_no") == pid and plan.get("plan_code") == pid
+          and plan.get("ttl_seconds") == 900
+          and plan.get("expires_at", 0) - plan.get("created_at", 0) == 900)
+
+    # 3c. 第二个“页面”再次初排：得到不同编号，但同输入结果一致（双页各自独立）
+    st, plan2 = browser.post_json("/api/plan", cfg)
+    pid2 = plan2.get("plan_id")
+    check("第二页初排得到不同的固定长度编号",
+          st == 200 and plan2.get("ok") and pid2 and pid2 != pid and len(pid2) == 16,
+          f"pid1={pid} pid2={pid2}")
+
+    # 4. 模拟在时间线上点选 J1 关联（新前端：只上传计划编号 + 关联号）
     assoc_id = plan["associations"][0]["assoc_id"]
     st, rs = browser.post_json("/api/reschedule", {
-        "config": cfg,
-        "joins": plan["joins"],
+        "plan_id": pid,
         "assoc_id": assoc_id,
     })
-    check("POST /api/reschedule 返回 200 且 ok", st == 200 and rs.get("ok") is True, f"status={st}")
+    check("薄请求 {plan_id, assoc_id} 调用 /api/reschedule 返回 200 且 ok",
+          st == 200 and rs.get("ok") is True, f"status={st} payload=plan_id+{assoc_id}")
     if not rs.get("ok"):
         print("续排失败：", rs)
         return _summary()
@@ -167,6 +188,29 @@ def run(browser) -> int:
           any(j["id"] == "RS1" and (j["start"], j["end"]) == (14, 19) for j in rs["joins"]))
     final_at = {d["id"]: d["delivered_at"] for d in rs["delivered"]}
     check("续排阶段 R10 在 19s 送达", final_at.get("R10") == 19, str(final_at))
+    check("薄请求响应回显同一 plan_id", rs.get("plan_id") == pid)
+
+    # 4b. 第二页（pid2）也点 J1：各按自己的初排续算，结果与第一页一致且不串号
+    st, rs2 = browser.post_json("/api/reschedule", {
+        "plan_id": pid2, "assoc_id": assoc_id,
+    })
+    check("第二页凭自己的编号点 J1 续排成功（双页独立）",
+          st == 200 and rs2.get("ok") and rs2.get("plan_id") == pid2
+          and rs2["stats"]["on_time"] == 8
+          and [o["id"] for o in rs2["overdue"]] == ["R8", "R9"],
+          f"status={st}")
+
+    # 4c. 旧版完整请求（config + joins + assoc_id）必须继续可用
+    st, legacy = browser.post_json("/api/reschedule", {
+        "config": cfg,
+        "joins": plan["joins"],
+        "assoc_id": assoc_id,
+    })
+    check("旧版完整请求 /api/reschedule 仍被接受且结果一致",
+          st == 200 and legacy.get("ok") is True
+          and legacy["stats"]["on_time"] == 8
+          and [o["id"] for o in legacy["overdue"]] == ["R8", "R9"],
+          f"status={st}")
 
     # 5. 错误契约
     st, bad = browser.post_json("/api/plan", {**cfg, "aps": [dict(cfg["aps"][0], end=99), cfg["aps"][1]]})
@@ -174,6 +218,16 @@ def run(browser) -> int:
     st, bad2 = browser.post_json("/api/reschedule",
                                  {"config": cfg, "joins": plan["joins"], "assoc_id": "GHOST"})
     check("未知关联返回 400", st == 400 and bad2.get("ok") is False)
+    st, badpid = browser.post_json("/api/reschedule",
+                                   {"plan_id": "0" * 16, "assoc_id": "J1"})
+    check("未知计划编号返回 400 + plan_not_found + 重新初排提示",
+          st == 400 and badpid.get("ok") is False and badpid.get("code") == "plan_not_found"
+          and "重新" in badpid.get("error", ""),
+          f"status={st} body={badpid}")
+    st, badpid2 = browser.post_json("/api/reschedule",
+                                    {"plan_id": "J1", "assoc_id": "J1"})
+    check("非法长度编号同样按编号失效处理",
+          st == 400 and badpid2.get("code") == "plan_not_found")
 
     return _summary()
 

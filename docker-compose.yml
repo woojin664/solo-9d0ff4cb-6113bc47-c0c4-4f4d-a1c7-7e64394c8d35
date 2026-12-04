@@ -9,6 +9,13 @@ services:
       - "5000:5000"
     environment:
       - TZ=Asia/Shanghai
+      # 计划编号存储目录（与下方命名卷挂载一致）；编号有效期默认 15 分钟，
+      # 可用 COLDSTORE_PLAN_TTL_SECONDS 调整（自测过期时可设为很短）。
+      - COLDSTORE_PLANS_DIR=/app/data/plans
+      - COLDSTORE_PLAN_TTL_SECONDS=900
+    volumes:
+      # 持久化计划编号：两个 gunicorn worker 共享；容器重建/服务重启后仍在。
+      - coldstore-plans-data:/app/data
     restart: unless-stopped
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/health', timeout=3)"]
@@ -16,3 +23,7 @@ services:
       timeout: 5s
       retries: 6
       start_period: 5s
+
+volumes:
+  coldstore-plans-data:
+    name: coldstore-wifi-drill-plans
