@@ -1,0 +1,18 @@
+services:
+  coldstore-wifi-drill:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: coldstore-wifi-drill:latest
+    container_name: coldstore-wifi-drill
+    ports:
+      - "5000:5000"
+    environment:
+      - TZ=Asia/Shanghai
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/api/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 5s
